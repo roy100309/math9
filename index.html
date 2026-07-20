@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 축구 게임 - 슈팅 게이지 및 확장 카메라</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background: #000; font-family: 'Arial', sans-serif; }
+        canvas { display: block; }
+
+        /* UI 레이어 */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            user-select: none;
+            z-index: 10;
+        }
+
+        /* 인트로 UI */
+        #intro-ui {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: radial-gradient(circle, transparent 40%, rgba(0,0,0,0.8) 100%);
+            transition: opacity 1s ease-out;
+        }
+        #intro-title {
+            color: white;
+            font-size: 3em;
+            font-weight: 900;
+            text-shadow: 0 4px 10px rgba(0,0,0,0.8);
+            letter-spacing: 5px;
+            margin-bottom: 20px;
+        }
+        #intro-subtitle {
+            color: #4CAF50;
+            font-size: 1.2em;
+            font-weight: bold;
+            background: rgba(0,0,0,0.6);
+            padding: 10px 30px;
+            border-radius: 20px;
+            border: 1px solid #4CAF50;
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.05); opacity: 0.7; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        /* 인게임 점수판 UI */
+        #game-ui {
+            opacity: 0;
+            transition: opacity 1s ease-in;
+        }
+        #score-board {
+            position: absolute;
+            top: 25px; left: 50%;
+            transform: translateX(-50%);
+            background: rgba(15, 15, 15, 0.9);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            padding: 8px 30px;
+            border-radius: 6px;
+            color: white;
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            font-size: 1.1em;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.5);
+        }
+        .team-name { font-weight: bold; letter-spacing: 1px; }
+        .score { font-size: 1.4em; font-weight: 900; color: #fff; background: #333; padding: 2px 10px; border-radius: 4px; }
+        #timer { font-family: monospace; background: #111; padding: 4px 8px; border-radius: 4px; color: #4CAF50; font-weight: bold; }
+
+        /* 선수 커서 (역삼각형) */
+        #player-cursor {
+            position: absolute;
+            display: none;
+            transform: translate(-50%, -100%);
+            pointer-events: none;
+        }
+        #player-cursor .name {
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 0.75em;
+            font-weight: bold;
+            margin-bottom: 8px;
+            white-space: nowrap;
+            text-align: center;
+        }
+        #player-cursor .arrow {
+            width: 0; 
+            height: 0; 
+            border-left: 6px solid transparent;
+            border-right: 6px solid transparent;
+            border-top: 8px solid #00FF00;
+            margin: 0 auto;
+        }
+        
+        /* 파워 게이지 UI */
+        #power-gauge-container {
+            position: absolute;
+            bottom: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 250px;
+            height: 15px;
+            background: rgba(0,0,0,0.7);
+            border: 2px solid #fff;
+            border-radius: 10px;
+            display: none; /* 평소엔 숨김 */
+            overflow: hidden;
+        }
+        #power-gauge {
+            width: 0%;
+            height: 100%;
+            background: linear-gradient(90deg, #4caf50, #ffeb3b, #f44336);
+            border-radius: 8px;
+        }
+
+        #instruction {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            text-align: center;
+            color: rgba(255,255,255,0.8);
+            font-size: 1em;
+            font-weight: bold;
+            text-shadow: 1px 1px 2px #000;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <div id="intro-ui">
+            <div id="intro-title">FRIENDLY MATCH</div>
+            <div id="intro-subtitle">곧 경기가 시작됩니다...</div>
+        </div>
+
+        <div id="game-ui">
+            <div id="score-board">
+                <span class="team-name">HOME</span>
+                <span class="score" id="score-home">0</span>
+                <span id="timer">00:00</span>
+                <span class="score" id="score-away">0</span>
+                <span class="team-name">AWAY</span>
+            </div>
+            <div id="player-cursor">
+                <div class="name">ST V. 파블리디스</div>
+                <div class="arrow"></div>
+            </div>
+            
+            <div id="power-gauge-container">
+                <div id="power-gauge"></div>
+            </div>
+
+            <div id="instruction">이동: 방향키 &nbsp;|&nbsp; 슛: D 키 (홀드하여 파워 조절)</div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/three@0.154.0/build/three.min.js"></script>
+    
+    <script>
+        // --- 1. 기본 설정 및 변수 ---
+        let scene, camera, renderer, clock;
+        let player, skeleton = {}, ball; 
+        const keys = {};
+
+        // 경기장 규격
+        const PITCH_W = 105; 
+        const PITCH_H = 68;  
+        const PLAYER_SPEED = 9;
+
+        // 게임 상태
+        let gameState = 'INTRO'; 
+        let stateTimer = 0;
+        const INTRO_DURATION = 3.0;      
+        const TRANSITION_DURATION = 2.0; 
+
+        // ★ 카메라 뷰 수정: 좀 더 멀고 높게 설정하여 전체적인 화면이 잘 보이게 조정
+        const CAM_HEIGHT = 22;       
+        const CAM_DISTANCE_Z = 28;   
+        const CAM_LERP_SPEED = 3.5;  
+
+        let currentLookTarget = new THREE.Vector3();
+        let gameTime = 0;
+        let isMoving = false;
+        let animTime = 0;
+        let homeScore = 0;
+
+        // 슈팅 및 게이지 관련 변수
+        let ballState = 'ATTACHED'; // 'ATTACHED' | 'SHOOTING' | 'SCORED'
+        let shootStart = new THREE.Vector3();
+        let shootTarget = new THREE.Vector3();
+        let shootDuration = 0;
+        let shootTime = 0;
+        let shootPeakH = 0;
+        const BALL_RADIUS = 0.15;
+
+        // 파워 게이지 로직 변수
+        let isCharging = false;
+        let shotPower = 0; 
+        let powerDirection = 1; // 게이지가 차오르는 방향 (1: 증가, -1: 감소)
+        const POWER_SPEED = 120; // 1초에 차오르는 게이지 양
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a3a1c);
+            clock = new THREE.Clock();
+
+            // FOV를 살짝 넓혀 더 시원한 시야 제공
+            camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            // 조명
+            scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(20, 50, -30);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            dirLight.shadow.camera.near = 0.5;
+            dirLight.shadow.camera.far = 150;
+            const d = 60;
+            dirLight.shadow.camera.left = -d; dirLight.shadow.camera.right = d;
+            dirLight.shadow.camera.top = d; dirLight.shadow.camera.bottom = -d;
+            scene.add(dirLight);
+
+            // 환경 구성
+            createCleanPitch();
+            createGoals();
+            createHumanoidPlayer(); 
+            createBall();
+            
+            player.position.set(-10, 0, 0);
+
+            // 키보드 이벤트 리스너 (게이지 충전 처리)
+            window.addEventListener('keydown', (e) => {
+                keys[e.code] = true;
+                if(e.code === 'KeyD' && gameState === 'PLAYING' && ballState === 'ATTACHED') {
+                    if (!isCharging) {
+                        isCharging = true;
+                        shotPower = 0;
+                        powerDirection = 1;
+                        document.getElementById('power-gauge-container').style.display = 'block';
+                    }
+                }
+            });
+
+            window.addEventListener('keyup', (e) => {
+                keys[e.code] = false;
+                // D키를 떼었을 때 슈팅 발동
+                if(e.code === 'KeyD' && isCharging) {
+                    isCharging = false;
+                    document.getElementById('power-gauge-container').style.display = 'none';
+                    shootBall(shotPower); // 모인 파워 전달
+                }
+            });
+
+            window.addEventListener('resize', onWindowResize);
+
+            // 인트로 카메라 세팅
+            camera.position.set(player.position.x - 3, 1.5, player.position.z + 4);
+            currentLookTarget.set(player.position.x, 1.2, player.position.z);
+            camera.lookAt(currentLookTarget);
+
+            animate();
+        }
+
+        function createCleanPitch() {
+            const groundGeo = new THREE.PlaneGeometry(PITCH_W, PITCH_H);
+            const groundMat = new THREE.MeshPhongMaterial({ color: 0x2e6531, roughness: 0.9 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            const stripeW = PITCH_W / 14;
+            const stripeMat = new THREE.MeshPhongMaterial({ color: 0x2b5f2e, roughness: 0.9 });
+            for(let i=0; i<14; i++) {
+                if(i % 2 === 0) {
+                    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(stripeW, PITCH_H), stripeMat);
+                    stripe.rotation.x = -Math.PI / 2;
+                    stripe.position.set(-PITCH_W/2 + (stripeW * i) + stripeW/2, 0.01, 0);
+                    stripe.receiveShadow = true;
+                    scene.add(stripe);
+                }
+            }
+
+            const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            function makeLine(w, h, x, z) {
+                const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), lineMat);
+                mesh.rotation.x = -Math.PI / 2;
+                mesh.position.set(x, 0.02, z);
+                scene.add(mesh);
+            }
+
+            const lt = 0.12; 
+            makeLine(PITCH_W, lt, 0, -PITCH_H/2); makeLine(PITCH_W, lt, 0, PITCH_H/2);
+            makeLine(lt, PITCH_H, -PITCH_W/2, 0); makeLine(lt, PITCH_H, PITCH_W/2, 0);
+            makeLine(lt, PITCH_H, 0, 0);
+            
+            const circle = new THREE.Mesh(new THREE.RingGeometry(9.15, 9.15 + lt, 64), lineMat);
+            circle.rotation.x = -Math.PI / 2;
+            circle.position.y = 0.02;
+            scene.add(circle);
+
+            makeLine(16.5, lt, -PITCH_W/2 + 16.5/2, -20.15); makeLine(16.5, lt, -PITCH_W/2 + 16.5/2, 20.15); makeLine(lt, 40.3, -PITCH_W/2 + 16.5, 0);
+            makeLine(16.5, lt, PITCH_W/2 - 16.5/2, -20.15); makeLine(16.5, lt, PITCH_W/2 - 16.5/2, 20.15); makeLine(lt, 40.3, PITCH_W/2 - 16.5, 0);
+        }
+
+        function createGoals() {
+            const w = 7.32, h = 2.44, d = 2.0;
+            const postMat = new THREE.MeshPhongMaterial({ color: 0xffffff });
+            const netMat = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.15 });
+            function makeGoal(isRight) {
+                const group = new THREE.Group();
+                const sign = isRight ? 1 : -1;
+                const postG = new THREE.CylinderGeometry(0.06, 0.06, h, 16);
+                const lPost = new THREE.Mesh(postG, postMat); lPost.position.set(0, h/2, -w/2); lPost.castShadow = true;
+                const rPost = new THREE.Mesh(postG, postMat); rPost.position.set(0, h/2, w/2); rPost.castShadow = true;
+                const barG = new THREE.CylinderGeometry(0.06, 0.06, w, 16);
+                const crossbar = new THREE.Mesh(barG, postMat);
+                crossbar.rotation.x = Math.PI/2; crossbar.position.set(0, h, 0); crossbar.castShadow = true;
+                const net = new THREE.Mesh(new THREE.BoxGeometry(d, h, w), netMat);
+                net.position.set(d/2 * sign, h/2, 0);
+                group.add(lPost, rPost, crossbar, net);
+                group.position.set((PITCH_W/2) * sign, 0, 0);
+                scene.add(group);
+            }
+            makeGoal(false); makeGoal(true);
+        }
+
+        function createHumanoidPlayer() {
+            player = new THREE.Group();
+            const skinMat = new THREE.MeshPhongMaterial({ color: 0xffdbac, roughness: 0.6 });
+            const shirtMat = new THREE.MeshPhongMaterial({ color: 0x1111cc, roughness: 0.7 });
+            const pantsMat = new THREE.MeshPhongMaterial({ color: 0xffffff, roughness: 0.7 }); 
+            const shoeMat = new THREE.MeshPhongMaterial({ color: 0xeeff00, roughness: 0.5 });
+            const hairMat = new THREE.MeshPhongMaterial({ color: 0x221100, roughness: 0.9 });
+
+            function createBone(radius, length, mat) {
+                const group = new THREE.Group();
+                const geo = new THREE.CapsuleGeometry(radius, length, 4, 16);
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.y = -(length / 2 + radius); 
+                mesh.castShadow = true;
+                group.add(mesh);
+                return { group: group, height: length + radius * 2 };
+            }
+
+            const hip = new THREE.Group();
+            hip.position.y = 0.95; 
+            player.add(hip);
+            skeleton.hip = hip;
+
+            const torsoGroup = new THREE.Group();
+            const torsoGeo = new THREE.CapsuleGeometry(0.15, 0.35, 4, 16);
+            const torsoMesh = new THREE.Mesh(torsoGeo, shirtMat);
+            torsoMesh.position.y = (0.35 / 2 + 0.15); 
+            torsoMesh.castShadow = true;
+            torsoGroup.add(torsoMesh);
+            hip.add(torsoGroup);
+            skeleton.torso = torsoGroup;
+
+            const headGroup = new THREE.Group();
+            headGroup.position.y = 0.65; 
+            const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.12, 32, 32), skinMat);
+            headMesh.castShadow = true;
+            const hairMesh = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 16), hairMat);
+            hairMesh.position.set(0, 0.03, -0.02);
+            hairMesh.scale.set(1, 0.85, 1.05); 
+            headGroup.add(headMesh, hairMesh);
+            torsoGroup.add(headGroup);
+
+            function addArm(isLeft) {
+                const sign = isLeft ? -1 : 1;
+                const shoulder = new THREE.Group();
+                shoulder.position.set(0.22 * sign, 0.55, 0); 
+                torsoGroup.add(shoulder);
+                const upperArm = createBone(0.045, 0.15, shirtMat);
+                shoulder.add(upperArm.group);
+                const elbow = new THREE.Group();
+                elbow.position.y = -upperArm.height;
+                upperArm.group.add(elbow);
+                const lowerArm = createBone(0.04, 0.15, skinMat);
+                elbow.add(lowerArm.group);
+                return { shoulder, elbow };
+            }
+            const leftArm = addArm(true); const rightArm = addArm(false);
+            skeleton.l_shoulder = leftArm.shoulder; skeleton.l_elbow = leftArm.elbow;
+            skeleton.r_shoulder = rightArm.shoulder; skeleton.r_elbow = rightArm.elbow;
+
+            function addLeg(isLeft) {
+                const sign = isLeft ? -1 : 1;
+                const hipJoint = new THREE.Group();
+                hipJoint.position.set(0.11 * sign, 0, 0);
+                hip.add(hipJoint);
+                const thigh = createBone(0.07, 0.25, pantsMat);
+                hipJoint.add(thigh.group);
+                const knee = new THREE.Group();
+                knee.position.y = -thigh.height;
+                thigh.group.add(knee);
+                const calf = createBone(0.055, 0.25, skinMat);
+                knee.add(calf.group);
+                const footMesh = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.22), shoeMat);
+                footMesh.position.set(0, -calf.height - 0.04, 0.05); 
+                footMesh.castShadow = true;
+                knee.add(footMesh);
+                return { hipJoint, knee };
+            }
+            const leftLeg = addLeg(true); const rightLeg = addLeg(false);
+            skeleton.l_hipJ = leftLeg.hipJoint; skeleton.l_knee = leftLeg.knee;
+            skeleton.r_hipJ = rightLeg.hipJoint; skeleton.r_knee = rightLeg.knee;
+
+            scene.add(player);
+        }
+
+        // 공 객체 생성
+        function createBall() {
+            const ballGeo = new THREE.SphereGeometry(BALL_RADIUS, 32, 32);
+            const ballMat = new THREE.MeshPhongMaterial({ color: 0xffffff, roughness: 0.4 });
+            ball = new THREE.Mesh(ballGeo, ballMat);
+            ball.castShadow = true;
+            scene.add(ball);
+        }
+
+        // --- 5. 애니메이션 루프 ---
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            if (gameState === 'INTRO') {
+                updateIntro(delta);
+                animatePlayerIdle(delta);
+            } else if (gameState === 'TRANSITION') {
+                updateCameraTransition(delta);
+                animatePlayerIdle(delta);
+            } else if (gameState === 'PLAYING') {
+                gameTime += delta;
+                updatePowerLogic(delta); // 파워 게이지 로직
+                updatePlayerLogic(delta);
+                updateBallLogic(delta); 
+                updateBroadcastCamera(delta);
+            }
+
+            updateUI();
+            renderer.render(scene, camera);
+        }
+
+        // --- 파워 게이지 업데이트 로직 ---
+        function updatePowerLogic(delta) {
+            if (isCharging) {
+                // 0 ~ 100 사이를 왕복하도록 계산
+                shotPower += powerDirection * POWER_SPEED * delta;
+                
+                if (shotPower >= 100) {
+                    shotPower = 100;
+                    powerDirection = -1; // 감소 방향으로 전환
+                } else if (shotPower <= 0) {
+                    shotPower = 0;
+                    powerDirection = 1;  // 증가 방향으로 전환
+                }
+                
+                // UI 바 게이지 업데이트
+                document.getElementById('power-gauge').style.width = shotPower + '%';
+            }
+        }
+
+        // --- 6. 화면 전환 및 카메라 로직 ---
+        function updateIntro(delta) {
+            stateTimer += delta;
+            camera.position.x = player.position.x + Math.sin(stateTimer * 0.4) * 4;
+            camera.position.z = player.position.z + Math.cos(stateTimer * 0.4) * 5;
+            camera.position.y = 1.2;
+            
+            currentLookTarget.set(player.position.x, 1.0, player.position.z);
+            camera.lookAt(currentLookTarget);
+
+            if (stateTimer >= INTRO_DURATION) {
+                gameState = 'TRANSITION';
+                stateTimer = 0;
+                document.getElementById('intro-ui').style.opacity = '0';
+                document.getElementById('game-ui').style.opacity = '1';
+                document.getElementById('player-cursor').style.display = 'block';
+            }
+        }
+
+        function updateCameraTransition(delta) {
+            stateTimer += delta;
+            let progress = stateTimer / TRANSITION_DURATION;
+            if (progress > 1) progress = 1;
+
+            let ease = 1 - Math.pow(1 - progress, 3);
+
+            const targetCamPos = new THREE.Vector3(player.position.x, CAM_HEIGHT, CAM_DISTANCE_Z);
+            const targetLookAt = new THREE.Vector3(player.position.x, 0, player.position.z * 0.3); 
+
+            camera.position.lerp(targetCamPos, ease * 0.05); 
+            currentLookTarget.lerp(targetLookAt, ease * 0.05);
+            camera.lookAt(currentLookTarget);
+
+            if (progress === 1) {
+                gameState = 'PLAYING';
+            }
+        }
+
+        function updateBroadcastCamera(delta) {
+            const targetX = player.position.x;
+            const targetY = CAM_HEIGHT;
+            const targetZ = CAM_DISTANCE_Z + (player.position.z * 0.15); 
+
+            camera.position.x = THREE.MathUtils.lerp(camera.position.x, targetX, CAM_LERP_SPEED * delta);
+            camera.position.y = THREE.MathUtils.lerp(camera.position.y, targetY, CAM_LERP_SPEED * delta);
+            camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetZ, CAM_LERP_SPEED * delta);
+
+            const lookTargetX = ballState === 'SHOOTING' ? ball.position.x : player.position.x;
+            const lookTargetZ = ballState === 'SHOOTING' ? ball.position.z * 0.4 : player.position.z * 0.4;
+
+            const targetLookAt = new THREE.Vector3(lookTargetX, 0, lookTargetZ);
+            currentLookTarget.lerp(targetLookAt, CAM_LERP_SPEED * 1.5 * delta);
+            camera.lookAt(currentLookTarget);
+        }
+
+        // --- 7. 플레이어 및 슈팅 로직 ---
+        function updatePlayerLogic(delta) {
+            if(ballState !== 'ATTACHED') {
+                isMoving = false;
+                animatePlayerIdle(delta);
+                return; 
+            }
+
+            const moveDir = new THREE.Vector3(0, 0, 0);
+
+            // 게이지를 모으는 중에도 이동할 수 있도록 두거나 원하면 분기할 수 있음 (현재 이동 가능)
+            if (keys['ArrowUp']) moveDir.z -= 1;   
+            if (keys['ArrowDown']) moveDir.z += 1;  
+            if (keys['ArrowLeft']) moveDir.x -= 1;  
+            if (keys['ArrowRight']) moveDir.x += 1; 
+
+            if (moveDir.length() > 0) {
+                isMoving = true;
+                moveDir.normalize();
+                
+                player.position.addScaledVector(moveDir, PLAYER_SPEED * delta);
+                
+                const bx = PITCH_W/2 - 0.5, bz = PITCH_H/2 - 0.5;
+                player.position.x = Math.max(-bx, Math.min(bx, player.position.x));
+                player.position.z = Math.max(-bz, Math.min(bz, player.position.z));
+
+                const targetAngle = Math.atan2(moveDir.x, moveDir.z);
+                let diff = targetAngle - player.rotation.y;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                player.rotation.y += diff * 0.15; 
+
+                animTime += delta * PLAYER_SPEED * 1.5; 
+            } else {
+                isMoving = false;
+            }
+
+            if (isMoving) {
+                const sin = Math.sin(animTime);
+                const absSin = Math.abs(sin);
+                
+                skeleton.l_hipJ.rotation.x = sin * 0.7;
+                skeleton.r_hipJ.rotation.x = -sin * 0.7;
+                skeleton.l_knee.rotation.x = sin < 0 ? absSin * 1.2 : -0.05;
+                skeleton.r_knee.rotation.x = -sin < 0 ? absSin * 1.2 : -0.05;
+                skeleton.l_shoulder.rotation.x = -sin * 0.7;
+                skeleton.r_shoulder.rotation.x = sin * 0.7;
+                skeleton.l_elbow.rotation.x = -0.4 - (absSin * 0.2);
+                skeleton.r_elbow.rotation.x = -0.4 - (absSin * 0.2);
+                
+                skeleton.hip.position.y = 0.95 + (1 - absSin) * 0.05;
+            } else {
+                animatePlayerIdle(delta);
+            }
+        }
+
+        function animatePlayerIdle(delta) {
+            const lerpSpd = 0.15;
+            skeleton.l_hipJ.rotation.x += (0 - skeleton.l_hipJ.rotation.x) * lerpSpd;
+            skeleton.r_hipJ.rotation.x += (0 - skeleton.r_hipJ.rotation.x) * lerpSpd;
+            skeleton.l_knee.rotation.x += (0 - skeleton.l_knee.rotation.x) * lerpSpd;
+            skeleton.r_knee.rotation.x += (0 - skeleton.r_knee.rotation.x) * lerpSpd;
+            skeleton.l_shoulder.rotation.x += (0 - skeleton.l_shoulder.rotation.x) * lerpSpd;
+            skeleton.r_shoulder.rotation.x += (0 - skeleton.r_shoulder.rotation.x) * lerpSpd;
+            
+            skeleton.l_elbow.rotation.x += (-0.1 - skeleton.l_elbow.rotation.x) * lerpSpd;
+            skeleton.r_elbow.rotation.x += (-0.1 - skeleton.r_elbow.rotation.x) * lerpSpd;
+            skeleton.hip.position.y += (0.95 - skeleton.hip.position.y) * lerpSpd;
+        }
+
+        // 슈팅 발동 함수 (입력된 파워를 받음)
+        function shootBall(power) {
+            ballState = 'SHOOTING';
+            shootTime = 0;
+            shootStart.copy(ball.position);
+            
+            // 목표 골대 (우측 골대 기준)
+            const goalX = PITCH_W / 2;
+            
+            // 골대 내 무작위 오차 지점 생성
+            const targetZ = (Math.random() - 0.5) * 6.8; 
+            const targetY = Math.random() * 2.2 + 0.15;  
+            
+            shootTarget.set(goalX, targetY, targetZ);
+            
+            const distance = Math.hypot(goalX - shootStart.x, targetZ - shootStart.z);
+            
+            // 파워 (0~100) 비율화
+            const powerRatio = Math.max(0.1, power / 100); 
+
+            // 파워가 셀수록 체공 시간이 짧아짐 (슈팅 속도가 빠름)
+            const maxDuration = distance / 12; // 파워 0에 가까울 때 체공시간
+            const minDuration = distance / 35; // 파워 100일 때 체공시간
+            shootDuration = maxDuration - powerRatio * (maxDuration - minDuration);
+            
+            // 파워가 셀수록 궤적이 낮고 직선형, 약할수록 붕 뜨는 로빙형 궤적
+            shootPeakH = distance * 0.15 * (1 - powerRatio * 0.8); 
+            
+            // 슈팅 모션 찰나의 연출
+            player.children[0].rotation.y += 0.5;
+        }
+
+        // 공 물리 및 궤적 업데이트
+        function updateBallLogic(delta) {
+            if (ballState === 'ATTACHED') {
+                const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), player.rotation.y);
+                ball.position.copy(player.position).addScaledVector(forward, 0.5);
+                ball.position.y = BALL_RADIUS;
+                
+                if (isMoving) {
+                    ball.rotation.x += delta * PLAYER_SPEED * 2;
+                }
+            } 
+            else if (ballState === 'SHOOTING') {
+                shootTime += delta;
+                let t = shootTime / shootDuration;
+                
+                if (t >= 1) {
+                    t = 1;
+                    ballState = 'SCORED';
+                    homeScore++;
+                    
+                    // 3초 후 초기화
+                    setTimeout(() => {
+                        ballState = 'ATTACHED';
+                        player.position.set(-10, 0, 0);
+                        player.rotation.y = 0;
+                    }, 3000);
+                }
+
+                // X, Z는 선형 보간으로 목적지를 향해 직선 이동
+                ball.position.x = THREE.MathUtils.lerp(shootStart.x, shootTarget.x, t);
+                ball.position.z = THREE.MathUtils.lerp(shootStart.z, shootTarget.z, t);
+                
+                // y(t) = -4H * t * (t-1) + targetY * t
+                ball.position.y = -4 * shootPeakH * t * (t - 1) + shootTarget.y * t + BALL_RADIUS;
+                
+                // 공 회전 효과 (스핀)
+                ball.rotation.x += delta * 15;
+                ball.rotation.z += delta * 5;
+            }
+            else if (ballState === 'SCORED') {
+                if(ball.position.y > BALL_RADIUS) {
+                    ball.position.y -= delta * 5;
+                } else {
+                    ball.position.y = BALL_RADIUS;
+                }
+            }
+        }
+
+        // --- 8. UI 업데이트 ---
+        function updateUI() {
+            if (gameState === 'PLAYING') {
+                const mins = Math.floor(gameTime / 60).toString().padStart(2, '0');
+                const secs = Math.floor(gameTime % 60).toString().padStart(2, '0');
+                document.getElementById('timer').innerText = `${mins}:${secs}`;
+                document.getElementById('score-home').innerText = homeScore;
+            }
+
+            if(player && (gameState === 'PLAYING' || gameState === 'TRANSITION')) {
+                const headPos = player.position.clone();
+                headPos.y += 2.4; 
+                headPos.project(camera);
+
+                const x = (headPos.x * 0.5 + 0.5) * window.innerWidth;
+                const y = (headPos.y * -0.5 + 0.5) * window.innerHeight;
+
+                const cursor = document.getElementById('player-cursor');
+                cursor.style.left = `${x}px`;
+                cursor.style.top = `${y}px`;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        init();
+    </script>
+</body>
+</html>
